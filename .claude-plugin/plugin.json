@@ -1,0 +1,6 @@
+{
+  "name": "work-dashboard",
+  "version": "0.1.0",
+  "description": "Pane beside the chat with my Jira tickets in progress and my GitHub PRs (CI, reviews, conflicts)",
+  "types": "./types/index.d.ts"
+}

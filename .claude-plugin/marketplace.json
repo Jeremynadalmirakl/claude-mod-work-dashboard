@@ -1,0 +1,5 @@
+{
+  "name": "work-dashboard-local",
+  "owner": { "name": "local" },
+  "plugins": [{ "name": "work-dashboard", "source": "./" }]
+}
