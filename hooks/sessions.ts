@@ -10,7 +10,8 @@ const MAX_WRITE_TRIES = 5
 const TRUNK_BRANCHES = ['main', 'master', 'develop', 'HEAD']
 const KEY_PATTERN = /[A-Z][A-Z0-9]+-\d+/gi
 
-type Registry = Record<string, Omit<SessionRef, 'id'> & { keys: string[] }>
+// `prs`: PR URLs the session was pinned to; absent in entries written before pins.
+type Registry = Record<string, Omit<SessionRef, 'id'> & { keys: string[]; prs?: string[] }>
 
 export const keysIn = (text: string) => [...new Set((text.match(KEY_PATTERN) ?? []).map(key => key.toUpperCase()))]
 
@@ -55,12 +56,33 @@ const newest = (registry: Registry): Registry =>
 
 export function sessionsByKey(registry: Registry): Record<string, SessionRef[]> {
   const byKey: Record<string, SessionRef[]> = {}
-  for (const [id, { keys, ...ref }] of Object.entries(registry)) {
+  for (const [id, { keys, prs: _prs, ...ref }] of Object.entries(registry)) {
     for (const key of keys) (byKey[key] ??= []).push({ id, ...ref })
   }
   for (const refs of Object.values(byKey)) refs.sort((a, b) => b.seenAt - a.seenAt)
 
   return byKey
+}
+
+export function sessionsByBranch(registry: Registry): Record<string, SessionRef[]> {
+  const byBranch: Record<string, SessionRef[]> = {}
+  for (const [id, { keys: _keys, prs: _prs, ...ref }] of Object.entries(registry)) {
+    if (!ref.branch || TRUNK_BRANCHES.includes(ref.branch)) continue
+    ;(byBranch[ref.branch] ??= []).push({ id, ...ref })
+  }
+  for (const refs of Object.values(byBranch)) refs.sort((a, b) => b.seenAt - a.seenAt)
+
+  return byBranch
+}
+
+export function sessionsByPr(registry: Registry): Record<string, SessionRef[]> {
+  const byPr: Record<string, SessionRef[]> = {}
+  for (const [id, { keys: _keys, prs = [], ...ref }] of Object.entries(registry)) {
+    for (const url of prs) (byPr[url] ??= []).push({ id, ...ref })
+  }
+  for (const refs of Object.values(byPr)) refs.sort((a, b) => b.seenAt - a.seenAt)
+
+  return byPr
 }
 
 export async function publishSession(
@@ -69,11 +91,20 @@ export async function publishSession(
   branch: string,
   cwd: string,
   keys: string[],
+  prs: string[],
 ): Promise<SessionLinks> {
   const folder = cwd.split('/').filter(Boolean).pop() ?? cwd
   const registry = await changeRegistry($, (registry, now) =>
-    newest({ ...registry, [sessionId]: { keys, seenAt: now, branch, folder, cwd } }),
+    newest({ ...registry, [sessionId]: { keys, prs, seenAt: now, branch, folder, cwd } }),
   )
 
-  return { sessionId, mine: keys, branch, byKey: registry ? sessionsByKey(registry) : {} }
+  return {
+    sessionId,
+    mine: keys,
+    prs,
+    branch,
+    byKey: registry ? sessionsByKey(registry) : {},
+    byBranch: registry ? sessionsByBranch(registry) : {},
+    byPr: registry ? sessionsByPr(registry) : {},
+  }
 }

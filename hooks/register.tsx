@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, Register, RenderChildren, RenderSurface, ThemeKey } from 'claude-code'
 
-import type { CiState, JiraIssue, MergeState, MoveState, SessionLinks, SessionRef, PullRequest, Reviewer, ReviewState, Section, Snapshot } from '../types'
+import type { CiState, JiraIssue, MergeState, MoveState, Pins, SessionLinks, SessionRef, PullRequest, Reviewer, ReviewState, Section, Snapshot } from '../types'
 import { applyTransition, fetchSnapshot, fetchTransitions } from './fetchers'
 import { currentBranch, publishSession, sessionKeys } from './sessions'
 
@@ -58,6 +58,8 @@ async function move($: EngineInterface, key: string, transitionId: string) {
 
 type MoveActions = {
   links: SessionLinks
+  pinnedKeys: string[]
+  onPin: (key: string) => void
   openSessions: string | null
   onToggleSessions: (key: string) => void
   onCopy: (text: string, surface: string) => void
@@ -71,17 +73,30 @@ type MoveActions = {
 const toggleGroup = ($: EngineInterface, id: string) =>
   update($, collapsedAtom, ids => (ids.includes(id) ? ids.filter(one => one !== id) : [...ids, id]))
 
-const NO_LINKS: SessionLinks = { sessionId: '', mine: [], branch: '', byKey: {} }
-const linksAtom = atom({ plugin: 'work-dashboard', key: 'links' } as const, NO_LINKS, { shape: 'links-2' })
+const NO_LINKS: SessionLinks = { sessionId: '', mine: [], prs: [], branch: '', byKey: {}, byBranch: {}, byPr: {} }
+const linksAtom = atom({ plugin: 'work-dashboard', key: 'links' } as const, NO_LINKS, { shape: 'links-4' })
 const openSessionsAtom = atom({ plugin: 'work-dashboard', key: 'openSessions' } as const, null as string | null)
 
 let sessionCwd: string | undefined
 
-async function publishLinks($: EngineInterface, snapshot: Snapshot) {
+const NO_PINS: Pins = { keys: [], prs: [] }
+const pinsAtom = atom({ plugin: 'work-dashboard', key: 'pins' } as const, NO_PINS)
+
+async function publishLinks($: EngineInterface, snapshot: Snapshot | null) {
   if (!sessionCwd) return
   const branch = await currentBranch($, sessionCwd)
-  const links = await publishSession($, await $.session.id(), branch, sessionCwd, sessionKeys(branch, snapshot))
+  const pins = await read($, pinsAtom)
+  const keys = [...new Set([...sessionKeys(branch, snapshot), ...pins.keys])]
+  const links = await publishSession($, await $.session.id(), branch, sessionCwd, keys, pins.prs)
   await update($, linksAtom, () => links)
+}
+
+const toggled = (list: string[], id: string) => (list.includes(id) ? list.filter(one => one !== id) : [...list, id])
+
+async function togglePin($: EngineInterface, kind: keyof Pins, id: string) {
+  // Kept with the conversation, so a resumed session keeps its pins.
+  await update($, pinsAtom, pins => ({ ...pins, [kind]: toggled(pins[kind], id) }), { lasts: 'transcript' })
+  await publishLinks($, await read($, snapshotAtom))
 }
 
 let inFlight: Promise<void> | undefined
@@ -154,9 +169,12 @@ export const register: Register = on => {
       items: section.items.filter(pr => !hidden.includes(pr.url)),
     })
     const links = await read($, linksAtom)
+    const pins = await read($, pinsAtom)
     const highlight = isTerminal ? 'userMessageBackground' : 'bg-accent'
     const moveActions: MoveActions = {
       links,
+      pinnedKeys: pins.keys,
+      onPin: key => void togglePin($, 'keys', key),
       openSessions: await read($, openSessionsAtom),
       onCopy: (text, surface) =>
         void $.ui.copy({ text, surface: surface as RenderSurface }).then(result =>
@@ -172,8 +190,21 @@ export const register: Register = on => {
     const prActions = {
       isTerminal,
       isCurrent: (pr: PullRequest) =>
-        (links.branch !== '' && pr.branch === links.branch) || pr.ticketKeys.some(key => links.mine.includes(key)),
+        (links.branch !== '' && pr.branch === links.branch) ||
+        pins.prs.includes(pr.url) ||
+        pr.ticketKeys.some(key => links.mine.includes(key)),
+      isPinned: (pr: PullRequest) => pins.prs.includes(pr.url),
+      onPin: (url: string) => void togglePin($, 'prs', url),
       highlight,
+      sessionsOf: (pr: PullRequest) => {
+        const refs = [...(links.byBranch[pr.branch] ?? []), ...(links.byPr[pr.url] ?? [])]
+
+        return refs.filter((ref, i) => refs.findIndex(one => one.id === ref.id) === i).sort((a, b) => b.seenAt - a.seenAt)
+      },
+      currentSessionId: links.sessionId,
+      openSessions: moveActions.openSessions,
+      onToggleSessions: moveActions.onToggleSessions,
+      onCopy: moveActions.onCopy,
       onHide: (url: string) => void setHidden($, urls => [...urls, url]),
     }
 
@@ -454,6 +485,13 @@ function IssueCard(props: { ui: Ui; issue: JiraIssue; actions: MoveActions }) {
         {issue.priority && (
           <Text size="caption" color={priority?.color ?? 'subtle'}>{`${priority?.icon ?? '•'} ${issue.priority}`}</Text>
         )}
+        <PinButton
+          ui={props.ui}
+          id={`pin-${issue.key}`}
+          target={issue.key}
+          isPinned={actions.pinnedKeys.includes(issue.key)}
+          onPress={() => actions.onPin(issue.key)}
+        />
         {moving ? (
           <Button key="cancel-move" plain label="Cancel" onPress={actions.onCancel}>
             <Text size="caption" dimColor>Cancel</Text>
@@ -466,6 +504,21 @@ function IssueCard(props: { ui: Ui; issue: JiraIssue; actions: MoveActions }) {
       </Box>
       {moving && <MovePicker ui={props.ui} issue={issue} moving={moving} actions={actions} />}
     </Box>
+  )
+}
+
+function PinButton(props: { ui: Ui; id: string; target: string; isPinned: boolean; onPress: () => void }) {
+  const { Button, Text } = props.ui
+  const label = props.isPinned ? `Unpin this session from ${props.target}` : `Pin this session to ${props.target}`
+
+  return (
+    <Button key={props.id} plain label={label} onPress={props.onPress}>
+      {props.isPinned ? (
+        <Text size="caption" weight="semibold" color="suggestion">📌 Pinned</Text>
+      ) : (
+        <Text size="caption" dimColor>📌</Text>
+      )}
+    </Button>
   )
 }
 
@@ -550,6 +603,13 @@ function PrGroup(props: {
   isTerminal: boolean
   isCurrent: (pr: PullRequest) => boolean
   highlight: string
+  sessionsOf: (pr: PullRequest) => SessionRef[]
+  isPinned: (pr: PullRequest) => boolean
+  onPin: (url: string) => void
+  currentSessionId: string
+  openSessions: string | null
+  onToggleSessions: (id: string) => void
+  onCopy: (text: string, surface: string) => void
   onHide: (url: string) => void
   isOpen: boolean
   onToggle: () => void
@@ -573,6 +633,13 @@ function PrGroup(props: {
               isTerminal={props.isTerminal}
               isCurrent={props.isCurrent(pr)}
               highlight={props.highlight}
+              sessions={props.sessionsOf(pr)}
+              isPinned={props.isPinned(pr)}
+              onPin={() => props.onPin(pr.url)}
+              currentSessionId={props.currentSessionId}
+              isSessionListOpen={props.openSessions === `pr:${pr.url}`}
+              onToggleSessions={() => props.onToggleSessions(`pr:${pr.url}`)}
+              onCopy={props.onCopy}
               onHide={() => props.onHide(pr.url)}
             />
           ))}
@@ -618,6 +685,13 @@ function PrRow(props: {
   isTerminal: boolean
   isCurrent: boolean
   highlight: string
+  sessions: SessionRef[]
+  isPinned: boolean
+  onPin: () => void
+  currentSessionId: string
+  isSessionListOpen: boolean
+  onToggleSessions: () => void
+  onCopy: (text: string, surface: string) => void
   onHide: () => void
 }) {
   const { Box, Text, Link, Button } = props.ui
@@ -631,6 +705,8 @@ function PrRow(props: {
     props.showTickets && pr.ticketKeys.length > 0 && pr.ticketKeys.join(', '),
     reviewers && `Reviewers: ${reviewers}`,
   ].filter(Boolean).join(' · ')
+  const sessions = props.sessions.length
+  const isThisOne = props.sessions.some(ref => ref.id === props.currentSessionId)
 
   return (
     <Box
@@ -646,16 +722,34 @@ function PrRow(props: {
           <Link href={pr.url} label={`#${pr.number}`} />
           <Text wrap="truncate-end">{pr.title}</Text>
         </Box>
-        <Button key={`hide-${pr.url}`} plain label="Hide this PR" onPress={props.onHide}>
-          <Text dimColor>×</Text>
-        </Button>
+        <Box flexDirection="row" gap={1} flexShrink={0}>
+          <PinButton ui={props.ui} id={`pin-${pr.url}`} target={`#${pr.number}`} isPinned={props.isPinned} onPress={props.onPin} />
+          <Button key={`hide-${pr.url}`} plain label="Hide this PR" onPress={props.onHide}>
+            <Text dimColor>×</Text>
+          </Button>
+        </Box>
       </Box>
       <Box flexDirection="row" gap={0.75} flexWrap="wrap">
         <Badge ui={props.ui} isTerminal={props.isTerminal} label={ci.label} color={ci.color} />
         <Badge ui={props.ui} isTerminal={props.isTerminal} label={review.label} color={review.color} />
         <Badge ui={props.ui} isTerminal={props.isTerminal} label={merge.label} color={merge.color} />
         {pr.isDraft && <Badge ui={props.ui} isTerminal={props.isTerminal} label="Draft" color="inactive" />}
+        {sessions > 0 && (
+          <Button
+            key={`sessions-${pr.url}`}
+            plain
+            label={`${sessions} sessions on #${pr.number}`}
+            onPress={props.onToggleSessions}
+          >
+            <Text size="caption" weight="semibold" color={isThisOne ? 'suggestion' : 'subtle'}>
+              {`● ${sessions} session${sessions > 1 ? 's' : ''}${isThisOne ? ' · this one' : ''} ${props.isSessionListOpen ? '▾' : '▸'}`}
+            </Text>
+          </Button>
+        )}
       </Box>
+      {props.isSessionListOpen && (
+        <SessionList ui={props.ui} refs={props.sessions} currentId={props.currentSessionId} onCopy={props.onCopy} />
+      )}
       {details && <Text size="caption" dimColor>{details}</Text>}
     </Box>
   )

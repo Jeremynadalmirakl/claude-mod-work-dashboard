@@ -325,7 +325,8 @@ test('a branch without a key is linked through the ticket in its PR title', asyn
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const counts = (await ui.findAll({ type: 'Text', text: /^● / })).map(one => one.text)
-  expect(counts).toEqual(['● 1 session · this one ▸'])
+  // The ticket card, then the PR on that branch.
+  expect(counts).toEqual(['● 1 session · this one ▸', '● 1 session · this one ▸'])
   await ui.unmount()
 })
 
@@ -351,5 +352,46 @@ test('a listed session copies the command that resumes it', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^abc-123 · seen/ })).toBeDefined()
   await ui.press({ key: 'resume-abc-123' })
   expect(copied).toEqual([`cd '/Users/me/it'\\''s/ingest' && claude --resume abc-123`])
+  await ui.unmount()
+})
+
+test('a PR counts the sessions on its branch, and lists them on press', async ($, on) => {
+  const store = {
+    'sessions-2': {
+      other: { keys: [], seenAt: 1_000_000, branch: 'bump-schema', folder: 'ingest', cwd: '/Users/me/ingest' },
+      onMain: { keys: [], seenAt: 1_000_000, branch: 'main', folder: 'repo', cwd: '/Users/me/repo' },
+    },
+  }
+  const { clock } = engine(on, ENV, { branch: 'bump-schema', store })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pill = await ui.find({ type: 'Text', text: /^● 2 sessions · this one/ })
+  expect(pill).toBeDefined()
+  await ui.press({ key: 'sessions-https://github.com/mirakl/repo/pull/7' })
+  expect(await ui.find({ type: 'Text', text: /^ingest · bump-schema$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^repo · main/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('pinning links this session to a ticket and a PR, and pressing again unpins', async ($, on) => {
+  const { clock } = engine(on, ENV, { branch: 'main' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.findAll({ type: 'Text', text: /^● / })).toHaveLength(0)
+
+  await ui.press({ key: 'pin-DATA-42' })
+  await ui.press({ key: 'pin-https://github.com/mirakl/repo/pull/2' })
+  const counts = (await ui.findAll({ type: 'Text', text: /^● / })).map(one => one.text)
+  // The DATA-42 card, then the pinned #2.
+  expect(counts).toEqual(['● 1 session · this one ▸', '● 1 session · this one ▸'])
+  expect(await ui.findAll({ type: 'Text', text: /📌 Pinned/ })).toHaveLength(2)
+
+  await ui.press({ key: 'pin-DATA-42' })
+  await ui.press({ key: 'pin-https://github.com/mirakl/repo/pull/2' })
+  expect(await ui.findAll({ type: 'Text', text: /^● / })).toHaveLength(0)
   await ui.unmount()
 })

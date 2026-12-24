@@ -29,13 +29,22 @@ export type SessionRef = {
 
 export type SessionLinks = {
   sessionId: string
-  /** Ticket keys this session works on (from its git branch and that branch's PR). */
+  /** Ticket keys this session works on: from its git branch, that branch's PR, and its pins. */
   mine: string[]
+  /** PR URLs this session is pinned to. */
+  prs: string[]
   /** Branch of this session's folder, '' when none. */
   branch: string
   /** Sessions per ticket key, this one included, most recently seen first. */
   byKey: Record<string, SessionRef[]>
+  /** Sessions per git branch (trunk branches left out), most recently seen first. */
+  byBranch: Record<string, SessionRef[]>
+  /** Sessions pinned to each PR URL, most recently seen first. */
+  byPr: Record<string, SessionRef[]>
 }
+
+/** What this session was pinned to by hand; kept with the conversation. */
+export type Pins = { keys: string[]; prs: string[] }
 
 export type MergeState = 'clean' | 'conflicts' | 'unknown'
 
@@ -83,6 +92,7 @@ declare module 'claude-code' {
       moving: MoveState | null
       openSessions: string | null
       links: Shaped<SessionLinks>
+      pins: Pins
     }
   }
 }

@@ -67,6 +67,13 @@ A Claude Code mod (function-hooks plugin) that opens a pane beside the chat with
 - The pane highlights (background) this session's ticket cards and their PRs, dims
   tickets only other sessions work on, and shows "● N sessions" on any ticket with a
   session.
+- A PR shows the same "● N sessions" button for the sessions whose branch is the
+  PR's head branch (trunk branches left out; matched on branch name only, not repo),
+  plus the sessions pinned to it.
+- 📌 on a ticket card or a PR pins this session to it by hand (press again to unpin).
+  Pins are `$.state` `pins` kept with the conversation (`lasts: 'transcript'`), so a
+  resumed session keeps them; pinned keys join the session's keys and pinned PR URLs
+  go in its registry entry (`prs`).
 - GitHub groups, in order: PRs on my tickets, My PRs, Review requested. In each,
   PRs are grouped by repo with a thin separator between repos.
 - Each PR shows a line of bold colored labels for CI, review and merge state
